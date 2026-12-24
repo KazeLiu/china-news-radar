@@ -14,7 +14,11 @@ interface ChangelogEntry {
   upstream?: boolean;
 }
 
-const PROJECT_CHANGELOG: ChangelogEntry[] = [{ date: '2026-10-13', tag: 'feature', items: [
+const PROJECT_CHANGELOG: ChangelogEntry[] = [{ date: '2026-12-24', tag: 'fix', items: [
+  '日报日期列表批量检查报道可见性，减少历史日报较多时的加载等待。',
+  '侧栏和手机底部导航使用页面链接，更新日志正文由服务端渲染。',
+  '后台模型设置支持 Chat Completions，原有配置继续使用 Responses。',
+] }, { date: '2026-10-13', tag: 'feature', items: [
   '后台接入单管理员登录、统一 AI 持久队列、新闻批处理与共享额度，历史积压由管理员手动启动。',
   '来源统一管理 RSS、网页、API 与 Telegram；网页解析候选先预览再应用，浏览器需要独立安装。',
   '新增手动草稿、主动分析、展示文案、发布与全站人工隐藏，保留原文和历史收藏数据。',

@@ -1,5 +1,5 @@
 'use client';
-import Link from 'next/link';
+import { ProgressLink } from './ProgressLink';
 import { useState } from 'react';
 import { usePathname } from 'next/navigation';
 import {
@@ -51,8 +51,7 @@ const NAV_GROUPS: NavGroup[] = [
 
 interface SidebarProps {
   unreadCount: number;
-  pendingPath: string | null;
-  onNavigate: (path: string) => void;
+  onNavigate: (event: { preventDefault(): void }, path: string) => void;
 }
 
 /**
@@ -84,7 +83,7 @@ function BrandMark() {
   );
 }
 
-export function Sidebar({ unreadCount, pendingPath, onNavigate }: SidebarProps) {
+export function Sidebar({ unreadCount, onNavigate }: SidebarProps) {
   const pathname = usePathname();
   // Prefetch only the route the user points to or focuses, not every visible link.
   const [prefetchPath, setPrefetchPath] = useState<string | null>(null);
@@ -116,9 +115,9 @@ export function Sidebar({ unreadCount, pendingPath, onNavigate }: SidebarProps) 
             </div>
             <div className="flex flex-col gap-0.5">
               {group.items.map((item) => {
-                const isActive = pathname === item.path;
+                const isActive = pathname === item.path || (item.path === '/digest' && pathname.startsWith('/digest/'));
                 return (
-                  <Link
+                  <ProgressLink
                     key={item.path}
                     href={item.path}
                     prefetch={!isActive && prefetchPath === item.path ? null : false}
@@ -128,8 +127,7 @@ export function Sidebar({ unreadCount, pendingPath, onNavigate }: SidebarProps) 
                     onBlur={event => { if (!event.currentTarget.matches(':hover')) endPrefetchIntent(item.path); }}
                     onNavigate={event => {
                       endPrefetchIntent(item.path);
-                      if (!isActive) event.preventDefault();
-                      onNavigate(item.path);
+                      onNavigate(event, item.path);
                     }}
                     aria-current={isActive ? "page" : undefined}
                     className={cn(
@@ -162,9 +160,9 @@ export function Sidebar({ unreadCount, pendingPath, onNavigate }: SidebarProps) 
                     <span>{item.label}</span>
                     <Loader2 aria-hidden="true" className={cn(
                       "ml-auto h-3.5 w-3.5 shrink-0 text-[var(--accent-blue)]",
-                      pendingPath === item.path ? "motion-safe:animate-spin" : "invisible",
+                      "invisible group-has-[[data-route-loading]]:visible motion-safe:animate-spin",
                     )} />
-                  </Link>
+                  </ProgressLink>
                 );
               })}
             </div>

@@ -11,8 +11,7 @@
 
 /* Keep the same bar visible when navigation hands off to a route's skeleton. */
 .route-progress { display: none; }
-.route-progress[data-pending],
-.route-content:has([data-route-loading]) > .route-progress { display: block; }
+.app-layout:has([data-route-loading]) .route-progress { display: block; }
 
 @media (prefers-reduced-motion: no-preference) {
   .route-progress > span {
