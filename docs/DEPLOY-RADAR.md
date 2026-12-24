@@ -75,7 +75,7 @@ SQLite 放在 `radar_data` 卷中；证书在 `caddy_data`，Telegram session �
 
 后端和 Node.js Telegram 采集器一并更新。数据库或网络暂时故障时，消息仍按原退避重投；后端明确报告 `telegram-message-invalid` 时，只隔离这条消息，原始内容保留在 `telegram_data` 的 outbox 中并随迁移包保留。相同内容的回填不会解除隔离；频道消息内容更正后允许重新投递。
 
-数据库初始化使用非破坏性 `prisma db push --skip-generate`，没有 `--accept-data-loss`。升级可能要求 schema 迁移时应先备份和审核；不要添加自动接受丢失数据的参数。新闻目前不自动删除，后续可以按实际规模增加保留期限；初筛为最近 7 天，已经入库的新闻保留供回查。
+数据库初始化使用非破坏性 `prisma db push --skip-generate`，没有 `--accept-data-loss`。升级可能要求 schema 迁移时应先备份和审核；不要添加自动接受丢失数据的参数。AI 明确判定不涉华的普通采集新闻直接删除，手动删除才进入 60 天回收站。保护范围和 URL 防重规则见[后台使用说明](ADMIN.md)。
 
 后端启动时为本地 SQLite 启用 WAL，避免采集和队列写入阻塞后台读取。在线备份使用 SQLite Backup API 或 `VACUUM INTO`。不要直接复制运行中的主库文件或删除 `-wal`、`-shm`。停机备份前确认所有连接都已关闭且没有未合并的 WAL，若仍有 WAL 则使用 SQLite Backup API。
 

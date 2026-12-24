@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { Prisma } from '@prisma/client';
+import { NewsItem, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NewsBridgeService } from './news-bridge.service';
 import { NewsLogsService } from './news-logs.service';
@@ -12,6 +12,34 @@ export async function isDeletedNews(db: Prisma.TransactionClient, url: string, o
   const urls = [...new Set([url, originalUrl].filter((value): value is string => !!value).flatMap(value => [value, canonicalUrl(value) || value]))];
   return !!(await db.newsDeletedUrl.findFirst({ where: { url: { in: urls } }, select: { url: true } })
     || await db.newsItem.findFirst({ where: { deletedAt: { not: null }, OR: [{ url: { in: urls } }, { originalUrl: { in: urls } }] }, select: { id: true } }));
+}
+
+async function eraseArticle(tx: Prisma.TransactionClient, item: NewsItem, keys: string[]) {
+  for (const url of new Set([item.url, item.originalUrl].filter((value): value is string => !!value).flatMap(value => [value, canonicalUrl(value) || value])))
+    await tx.newsDeletedUrl.upsert({ where: { url }, create: { url }, update: {} });
+  await tx.notification.deleteMany({ where: { OR: [{ id: `news:${item.id}` }, { hotspotId: `news:${item.id}` }] } });
+  await tx.newsItem.delete({ where: { id: item.id } });
+  const shared = await tx.newsItem.findFirst({ where: { OR: [{ analysisKey: { in: keys } }, { contentHash: item.contentHash }, { title: item.title, summary: item.summary }] }, select: { id: true } });
+  if (!shared) await tx.newsAnalysis.deleteMany({ where: { key: { in: keys } } });
+  if (item.eventKey) {
+    const main = await tx.hotspot.findFirst({ where: { clusterKey: item.eventKey, newsItem: { is: publicNewsScope() } }, orderBy: [{ qualityScore: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }], select: { id: true } });
+    if (main) await tx.hotspot.update({ where: { id: main.id }, data: { isClusterMain: true } });
+  }
+}
+
+// Read the current row inside the decision transaction. A user may have saved,
+// edited or trashed it while the provider was generating the result.
+export async function deleteUnrelatedNews(tx: Prisma.TransactionClient, id: string) {
+  const item = await tx.newsItem.findFirst({ where: {
+    id, deletedAt: null, aiStatus: 'done', aiRelation: 'unrelated', decisionBy: 'ai', visible: false,
+    saved: false, isManual: false, hiddenArticle: false, hiddenImages: false, displayTitle: null, displaySummary: null,
+    publicationStatus: 'published', publishedOnceAt: null, comparisons: { none: {} },
+  } });
+  if (!item?.analysisKey || await tx.newsDigest.findFirst({ where: { data: { contains: id } }, select: { date: true } })) return false;
+  await eraseArticle(tx, item, [item.analysisKey]);
+  await tx.newsOperationLog.create({ data: { kind: 'analysis', route: 'news/ai-delete', sourceId: item.sourceId,
+    status: 'success', elapsedMs: 0, filtered: 1, detailsJson: JSON.stringify({ newsItemId: id, relation: 'unrelated' }) } });
+  return true;
 }
 
 const actions = ['hideArticle', 'showArticle', 'hideImages', 'showImages', 'delete', 'restore'] as const;
@@ -61,13 +89,8 @@ export class NewsTrashService implements OnModuleInit {
           // Let an already-running request finish before removing its last stored material.
           const queued = await tx.newsAnalysis.findMany({ where: { key: { in: keys }, queuedTaskId: { not: null } }, select: { queuedTaskId: true } });
           if (queued.length && await tx.aiTask.count({ where: { id: { in: queued.map(cache => cache.queuedTaskId!) }, status: 'running', leaseUntil: { gt: new Date() } } })) return 0;
-          for (const url of new Set([item.url, item.originalUrl].filter((value): value is string => !!value).flatMap(value => [value, canonicalUrl(value) || value])))
-            await tx.newsDeletedUrl.upsert({ where: { url }, create: { url }, update: {} });
-          await tx.notification.deleteMany({ where: { OR: [{ id: `news:${item.id}` }, { hotspotId: `news:${item.id}` }] } });
           await tx.newsComparison.deleteMany({ where: { articles: { some: { id: item.id } } } });
-          await tx.newsItem.delete({ where: { id: item.id } });
-          const shared = await tx.newsItem.count({ where: { OR: [{ analysisKey: { in: keys } }, { contentHash: item.contentHash }, { title: item.title, summary: item.summary }] } });
-          if (!shared) await tx.newsAnalysis.deleteMany({ where: { key: { in: keys } } });
+          await eraseArticle(tx, item, keys);
           const digests = await tx.newsDigest.findMany({ where: { data: { contains: item.id } } });
           for (const digest of digests) {
             const data = JSON.parse(digest.data);
@@ -76,10 +99,6 @@ export class NewsTrashService implements OnModuleInit {
             data.summary = '';
             data.itemCount = new Set([...data.highlights, ...data.sections.flatMap((section: { items: Array<{ newsItemId?: string }> }) => section.items)].map(entry => entry.newsItemId)).size;
             await tx.newsDigest.update({ where: { date: digest.date }, data: { data: JSON.stringify(data) } });
-          }
-          if (item.eventKey) {
-            const main = await tx.hotspot.findFirst({ where: { clusterKey: item.eventKey, newsItem: { is: publicNewsScope() } }, orderBy: [{ qualityScore: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }], select: { id: true } });
-            if (main) await tx.hotspot.update({ where: { id: main.id }, data: { isClusterMain: true } });
           }
           return 1;
         }, { timeout: 30000 });

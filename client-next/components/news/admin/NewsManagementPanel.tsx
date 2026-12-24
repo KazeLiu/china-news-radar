@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { Eye, EyeOff, Image as ImageIcon, ImageOff, Network, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { adminApi, type ManagedNews, type SourceSettings } from './admin-api';
 import { waitForAiTask, type AiTicket } from '@/services/ai-tasks';
+import { HttpError } from '@/services/http';
 import { HotspotMedia } from '../../hotspot/HotspotMedia';
 import { AiTitleBadge } from '../../common/AiTitleBadge';
 import { NewsSourceLinks } from '../NewsSourceLinks';
@@ -132,7 +133,7 @@ export function NewsManagementPanel({ sources }: { sources: Pick<SourceSettings,
   async function analyze(item = selected) {
     if (!item) return;
     setAnalyzingId(item.id);
-    let updated: ManagedNews;
+    let updated: ManagedNews | undefined;
     try {
       const ticket = await adminApi<AiTicket | { cached: true }>(`admin/items/${item.id}/analyze`, '', {}, 'POST');
       if ('taskId' in ticket) { setNotice(`分析已排队 · ${ticket.taskId}。进度与暂停状态见“AI 配置”；单次任务最多三次实际请求。`); polling.current = new AbortController(); await waitForAiTask(ticket, polling.current.signal); }
@@ -140,10 +141,21 @@ export function NewsManagementPanel({ sources }: { sources: Pick<SourceSettings,
       setNotice(''); throw problem;
     } finally {
       setAnalyzingId(null);
-      updated = await adminApi<ManagedNews>(`admin/items/${item.id}`, '');
-      setPage(current => ({ ...current, items: current.items.map(row => row.id === updated.id ? updated : row) }));
-      if (selected?.id === updated.id) choose(updated);
+      const latest = await adminApi<ManagedNews>(`admin/items/${item.id}`, '').catch(problem => {
+        if (problem instanceof HttpError && problem.status === 404) return undefined;
+        throw problem;
+      });
+      if (latest) {
+        updated = latest;
+        setPage(current => ({ ...current, items: current.items.map(row => row.id === latest.id ? latest : row) }));
+        if (selected?.id === latest.id) choose(latest);
+      } else {
+        if (selected?.id === item.id) { choose(null); setEditorOpen(false); }
+        setComparisonItems(rows => rows.filter(row => row.id !== item.id));
+        await load();
+      }
     }
+    if (!updated) { setNotice('该新闻已删除。AI 明确判定不涉华的采集新闻会直接删除，不进入回收站。'); return; }
     if (updated.aiStatus !== 'done') { setNotice(''); throw new Error('任务已结束，但此新闻尚未完成分析；请检查素材或展示状态是否已变化，再查看 AI 请求详情。'); }
     setNotice(!updated.isManual && !updated.originalPublisher ? '分析结果已保存；原始出处尚未确认，暂不公开。' : '分析结果已保存。手动草稿不会自动发布。');
   }
@@ -164,7 +176,7 @@ export function NewsManagementPanel({ sources }: { sources: Pick<SourceSettings,
       <label>标题或摘要<input value={query} maxLength={200} disabled={busy} onChange={e => setQuery(e.target.value)} /></label><button disabled={busy} type="submit">搜索</button>
     </form>
     {loading ? <p role="status">正在读取新闻…</p> : <>
-      {trashView && <p className={styles.hint}>删除后可在 60 天内恢复，到期清理。</p>}
+      {trashView && <p className={styles.hint}>仅保留手动删除的新闻，60 天内可恢复。AI 判定不涉华后直接删除的新闻不会进入回收站。</p>}
       <div className={styles.batchToolbar} aria-label="新闻批量操作">
         <label className={styles.check}><input ref={selectAll} type="checkbox" checked={page.items.length > 0 && selectedIds.length === page.items.length} disabled={busy || !page.items.length} onChange={e => setSelectedIds(e.target.checked ? page.items.map(item => item.id) : [])} />全选当前页</label>
         <span role="status">{selectedIds.length ? `已选 ${selectedIds.length} 条` : `共 ${page.total} 条 · 北京时间`}</span>

@@ -23,7 +23,7 @@ import { publicNewsScope, presentNews } from './radar-content';
 import { manualInput } from './manual-news';
 import { canonicalUrl, clipText, distinctSummary, eventKey, isDomesticUrl, publisherForUrl } from './rules';
 import { CollectionCounts, NewsLogsService } from './news-logs.service';
-import { isDeletedNews } from './news-trash.service';
+import { deleteUnrelatedNews, isDeletedNews } from './news-trash.service';
 import { clippedPageFragment } from './web-parser';
 import { WebPreviewCache, inspectWebPage, webCandidateContext, webParserContext } from './web-preview';
 import { validateBrowserConfig } from './browser-config';
@@ -198,7 +198,7 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
       ...(contentChanged ? { ...this.fallbackDecision({ ...input, url }, 'disabled', this.config.rules, 'manual'), analysisKey: null, publicationStatus: 'draft' } : {}) };
     const item = await this.prisma.$transaction(async tx => {
       if (input.originalUrl) {
-        if (await isDeletedNews(tx, input.originalUrl)) throw new ConflictException('此 URL 的新闻已删除；60 天内可从回收站恢复，不重复录入');
+        if (await isDeletedNews(tx, input.originalUrl)) throw new ConflictException('此 URL 的新闻已删除，不能重复录入。手动删除的新闻可在 60 天内从回收站恢复。');
         const duplicate = await tx.newsItem.findFirst({ where: { ...(id ? { id: { not: id } } : {}), OR: [{ url: input.originalUrl }, { originalUrl: input.originalUrl }] } });
         if (duplicate) {
           if (existing) throw new ConflictException('此 URL 已有新闻，请打开原记录，不合并或覆盖它');
@@ -220,7 +220,7 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     const raw = (body as { url?: unknown } | null)?.url;
     const url = typeof raw === 'string' && raw.length <= 2000 ? canonicalUrl(raw) : null;
     if (!url || isDomesticUrl(url)) throw new BadRequestException('请填写有效的海外公开文章 URL');
-    if (await isDeletedNews(this.prisma, url)) throw new ConflictException('此 URL 的新闻已删除；60 天内可从回收站恢复，不重复录入');
+    if (await isDeletedNews(this.prisma, url)) throw new ConflictException('此 URL 的新闻已删除，不能重复录入。手动删除的新闻可在 60 天内从回收站恢复。');
     const duplicate = await this.prisma.newsItem.findFirst({ where: { OR: [{ url }, { originalUrl: url }] } });
     if (duplicate) return { item: duplicate, reused: true };
     const source = validateSource({ name: '手动文章提取', kind: 'web', target: url, publisherHosts: [new URL(url).hostname], pollSeconds: 300, web: { maxPages: 1, maxItems: 1 } });
@@ -282,7 +282,8 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     if (prepared.status === 'done') return { cached: true };
     if (prepared.queuedTaskId) return { taskId: prepared.queuedTaskId, status: 'queued' };
     const ticket = await this.queueBatch([key]);
-    const linked = await this.prisma.newsAnalysis.findUniqueOrThrow({ where: { key } });
+    const linked = await this.prisma.newsAnalysis.findUnique({ where: { key } });
+    if (!linked) return ticket;
     if (linked.status === 'done') return { cached: true };
     return linked.queuedTaskId ? { taskId: linked.queuedTaskId, status: 'queued' } : ticket;
   }
@@ -465,6 +466,7 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     const stored = await this.prisma.$transaction(async tx => {
       if (await isDeletedNews(tx, item.url, item.originalUrl)) return null;
       const record = await tx.newsItem.upsert(args);
+      if (decision.aiRelation === 'unrelated' && await deleteUnrelatedNews(tx, record.id)) return null;
       await this.bridge?.sync(tx, record.id, !refresh && !existing);
       return record;
     });
@@ -564,7 +566,8 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     const result = job.status === 'done' && job.resultJson ? parseAnalysis(job.resultJson) : null;
     for (const item of items) {
       const data = result ? { ...this.analysisDecision(result, item, this.config.rules, item.sourceId), analyzedAt: job.analyzedAt } : this.fallbackDecision(item, job.status, this.config.rules, item.sourceId);
-      await tx.newsItem.updateMany({ where: { id: item.id, analysisKey: job.key, updatedAt: item.updatedAt }, data: { ...data, updatedAt: item.updatedAt } });
+      const changed = await tx.newsItem.updateMany({ where: { id: item.id, analysisKey: job.key, updatedAt: item.updatedAt }, data: { ...data, updatedAt: item.updatedAt } });
+      if (!changed.count || (result?.relation === 'unrelated' && await deleteUnrelatedNews(tx, item.id))) continue;
       await this.bridge?.sync(tx, item.id);
     }
   }
@@ -584,10 +587,11 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     return legacy && (legacy.status === 'done' || (legacy.status === 'failed' && legacy.resultJson)) ? legacy : current;
   }
   private async updateItem(args: Prisma.NewsItemUpdateManyArgs & { where: { id: string } }) {
-    if (!this.bridge) return this.prisma.newsItem.updateMany(args);
+    const unrelated = args.data.aiRelation === 'unrelated';
+    if (!this.bridge && !unrelated) return this.prisma.newsItem.updateMany(args);
     return this.prisma.$transaction(async tx => {
       const result = await tx.newsItem.updateMany(args);
-      if (result.count) await this.bridge!.sync(tx, args.where.id);
+      if (result.count && !(unrelated && await deleteUnrelatedNews(tx, args.where.id))) await this.bridge?.sync(tx, args.where.id);
       return result;
     });
   }
@@ -1172,6 +1176,7 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
         await this.prisma.$transaction(async tx => {
           const changed = await tx.newsItem.updateMany({ where: { id: item.id, updatedAt: item.updatedAt, analysisKey: item.analysisKey, aiStatus: item.aiStatus, analyzedAt: item.analyzedAt }, data: { ...data, updatedAt: item.updatedAt } });
           if (!changed.count) return;
+          if (item.aiRelation === 'unrelated' && await deleteUnrelatedNews(tx, item.id)) return;
           await this.bridge?.sync(tx, item.id);
           await tx.hotspot.updateMany({ where: { newsItemId: item.id }, data: { notifyEligible: false } });
         });

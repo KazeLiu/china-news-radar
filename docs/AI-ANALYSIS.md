@@ -42,7 +42,7 @@ Responses 发送 `input`、`max_output_tokens`、`store=false`，结构化任务
 
 - `relation`：`related` / `unrelated` / `uncertain`。按报道主题判断，关注中国大陆的实质动态、对大陆有明确影响的国际事件，以及台海安全和两岸关系。台湾地方事故、艺人纠纷、地方选举花絮、本地合作等，原文没有明确大陆或两岸关联时判为 `unrelated`；只有原始素材指向具体关联、但信息不足以确认时，才使用 `uncertain`。
 - `topics`：1–6 个不重复主题，首项为主主题；`policy` / `economy` / `diplomacy` / `technology` / `security` / `society`。筛选支持匹配任何一个主题。
-- `type`：`breaking` / `report` / `analysis` / `opinion` / `feature` / `sports` / `entertainment` / `other`。主快讯流保留涉华的 breaking/report，其余隐藏但不删除；收藏记录仍可回查。
+- `type`：`breaking` / `report` / `analysis` / `opinion` / `feature` / `sports` / `entertainment` / `other`。主快讯流保留涉华的 breaking/report。仅类型不符时隐藏，明确判定为 `unrelated` 的普通采集新闻直接删除，不进回收站。收藏等保护范围见[后台使用说明](ADMIN.md)。
 - `language`：`zh-Hans` / `zh-Hant` / `en` / `other` / `mixed`。简体中文要求 `translation=null`；其他语言在同一次响应中翻译输入中的原标题和摘要。只要有原标题，即使摘要为空也必须提供标题译文。
 - `reason`：不超过 400 字符；不接受缺少必需译文、额外字段或 markdown 包裹。
 - `scoring`：涉华相关性、新颖性、阅读价值与摘要质量各为 0–10 整数，重要度为 low/medium/high/urgent，标签最多三个。沿用上游权重和来源等级计算质量分与精选阈值；评分不代表新闻真实性。
