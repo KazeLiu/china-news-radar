@@ -33,6 +33,21 @@ const HEX_ESCAPE_ERROR = /unexpected end of hex escape at line \d+ column \d+\s*
 const COLLECTION_RETRY_MS = 300_000;
 const MAX_STRUCTURE_RETRY_MS = 6 * 60 * 60 * 1_000;
 
+function historyScope(range: unknown): Prisma.NewsItemWhereInput {
+  function midnight(value: unknown) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
+      throw new BadRequestException('请选择有效的开始和结束日期');
+    }
+    return new Date(`${value}T00:00:00+08:00`);
+  }
+  if (!range || typeof range !== 'object' || !('from' in range) || !('to' in range)) throw new BadRequestException('请选择历史处理日期范围');
+  const gte = midnight(range.from);
+  const lt = new Date(midnight(range.to).getTime() + 86_400_000);
+  if (gte >= lt) throw new BadRequestException('开始日期不能晚于结束日期');
+  return { deletedAt: null, isManual: false, hiddenArticle: false, aiStatus: { notIn: ['done', 'excluded'] },
+    OR: [{ publishedAt: { gte, lt } }, { publishedAt: null, firstSeenAt: { gte, lt } }] };
+}
+
 function collectionErrorReason(error: unknown) {
   if (!(error instanceof Error)) return '未知采集错误';
   if (error instanceof SourceFetchError || error instanceof BadGatewayException || error instanceof InvalidTelegramMessage) return error.message;
@@ -598,12 +613,13 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     if (!this.enqueueingAnalysis) this.enqueueingAnalysis = this.enqueuePendingAnalysis().finally(() => { this.enqueueingAnalysis = undefined; });
     return this.enqueueingAnalysis;
   }
-  private async enqueuePendingAnalysis() {
+  private async enqueuePendingAnalysis(scope?: string[]) {
     if (!this.aiEnabled || this.configBusy) return;
     let cursor: { key: string; createdAt: Date } | undefined;
     let keys: string[] = []; let inputs: unknown[] = [];
     while (!this.stopped && !this.configBusy && this.aiEnabled) {
       const caches = await this.prisma.newsAnalysis.findMany({ where: { historical: false, queuedTaskId: null, status: 'pending', attempts: { lt: 3 },
+        ...(scope ? { key: { in: scope } } : {}),
         ...(cursor ? { OR: [{ createdAt: { gt: cursor.createdAt } }, { createdAt: cursor.createdAt, key: { gt: cursor.key } }] } : {}) }, orderBy: [{ createdAt: 'asc' }, { key: 'asc' }], take: 100 });
       if (!caches.length) break;
       const eligibleKeys = await this.eligibleAnalysisKeys(caches.map(cache => cache.key), false);
@@ -634,40 +650,72 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     }
     return eligible;
   }
-  async startHistory() {
+  private async *historyPages(where: Prisma.NewsItemWhereInput) {
+    let cursor: string | undefined;
+    while (!this.stopped) {
+      const records: NewsItem[] = await this.prisma.newsItem.findMany({ where: { ...where, ...(cursor ? { id: { gt: cursor } } : {}) }, orderBy: { id: 'asc' }, take: 100 });
+      if (!records.length) return;
+      const candidates = records.filter(item => this.analysisEligible(item)).map(item => {
+        const key = analysisKey(item);
+        const versions = [key, analysisKey(item, 1)];
+        if (!item.sourceTitlePresent) versions.push(analysisKey(item, 2));
+        if (item.analysisKey) versions.push(item.analysisKey);
+        return { item, key, versions };
+      });
+      const keys = [...new Set(candidates.flatMap(row => row.versions))];
+      const caches = await this.prisma.newsAnalysis.findMany({ where: { key: { in: keys } }, select: { key: true, status: true, queuedTaskId: true } });
+      const byKey = new Map(caches.map(cache => [cache.key, cache]));
+      const pending = [];
+      let queued = 0, processing = 0;
+      for (const { item, key, versions } of candidates) {
+        if (versions.some(version => byKey.get(version)?.status === 'done')) continue;
+        const assigned = versions.map(version => byKey.get(version)).find(cache => cache?.queuedTaskId);
+        if (assigned?.status === 'processing') processing++;
+        else if (assigned) queued++;
+        else pending.push({ item, key });
+      }
+      yield { pending, queued, processing };
+      if (records.length < 100) return;
+      cursor = records[records.length - 1].id;
+    }
+  }
+  async historyStats(range: unknown) {
+    const stats = { pending: 0, queued: 0, processing: 0, failed: 0 };
+    for await (const page of this.historyPages(historyScope(range))) {
+      stats.pending += page.pending.length;
+      stats.failed += page.pending.filter(({ item }) => item.aiStatus === 'failed').length;
+      stats.queued += page.queued;
+      stats.processing += page.processing;
+    }
+    return stats;
+  }
+  async startHistory(range: unknown) {
+    const where = historyScope(range);
     if (this.configBusy) throw new ConflictException('正在保存配置，请稍后准备历史分析');
     if (!this.aiEnabled) throw new BadRequestException('请先保存并启用 AI 配置');
     if (this.startingHistory) throw new ConflictException('正在准备历史分析，请稍后查看队列');
     this.startingHistory = true;
     const revision = this.configRevision;
     try {
-      let cursor: string | undefined;
       let prepared = 0;
-      while (!this.stopped) {
-        const records = await this.prisma.newsItem.findMany({ where: { deletedAt: null, isManual: false, hiddenArticle: false, aiStatus: { notIn: ['done', 'excluded'] }, ...(cursor ? { id: { gt: cursor } } : {}) }, orderBy: { id: 'asc' }, take: 100 });
-        if (!records.length) break;
-        for (const item of records) {
+      for await (const page of this.historyPages(where)) {
+        const preparedKeys = new Set<string>();
+        for (const { item, key } of page.pending) {
           if (this.stopped || this.configBusy || revision !== this.configRevision) throw new ConflictException('服务或配置已变化，已停止准备新的历史分析；已入队任务保留');
-          if (matchingExclusions(item, this.config.rules, item.sourceId).length) continue;
-          const cache = await this.findCached(item);
-          if (cache?.status === 'done' || cache?.queuedTaskId) continue;
-          const key = analysisKey(item);
           const changed = await this.prisma.$transaction(async tx => {
             const current = await tx.newsAnalysis.findUnique({ where: { key } });
             if (current?.status === 'done' || current?.queuedTaskId) return false;
             if (this.stopped || this.configBusy || revision !== this.configRevision) throw new ConflictException('服务或配置已变化，已停止准备新的历史分析；已入队任务保留');
-            const changed = await tx.newsItem.updateMany({ where: { id: item.id, contentHash: item.contentHash, analysisKey: item.analysisKey, aiStatus: item.aiStatus, deletedAt: null, hiddenArticle: false }, data: { analysisKey: key, aiStatus: 'pending', updatedAt: item.updatedAt } });
+            const changed = await tx.newsItem.updateMany({ where: { ...where, id: item.id, contentHash: item.contentHash, analysisKey: item.analysisKey, aiStatus: item.aiStatus, updatedAt: item.updatedAt }, data: { analysisKey: key, aiStatus: 'pending', updatedAt: item.updatedAt } });
             if (!changed.count) return false;
             await tx.newsAnalysis.upsert({ where: { key }, create: { key, inputJson: JSON.stringify(analysisInput(item)), historical: false }, update: { historical: false, status: 'pending', attempts: 0, error: null, retryAt: null, leaseUntil: null } });
             await this.bridge?.sync(tx, item.id);
             return true;
           });
-          if (changed) prepared++;
+          if (changed) { prepared++; preparedKeys.add(key); }
         }
-        cursor = records[records.length - 1].id;
-        if (records.length < 100) break;
+        if (preparedKeys.size) await this.enqueuePendingAnalysis([...preparedKeys]);
       }
-      await this.enqueueAnalysis();
       return { prepared, ...await this.runtime.queueStatus() };
     } finally { this.startingHistory = false; }
   }

@@ -41,7 +41,9 @@ export class NewsController {
   @Put('admin/ai') ai(@Body() body: unknown, @Req() req: AdminRequest) { sameOrigin(req); requireAdmin(req); return this.news.configureAi(body); }
   @Post('admin/ai/test') testAi(@Body() body: unknown, @Req() req: AdminRequest) { sameOrigin(req); requireAdmin(req); return this.news.testAi(body); }
   @Post('admin/ai/models') @Header('Cache-Control', 'no-store') aiModels(@Body() body: Parameters<NewsService['aiModels']>[0], @Req() req: AdminRequest) { sameOrigin(req); requireAdmin(req); return this.news.aiModels(body); }
-  @Post('admin/ai/history') history(@Req() req: AdminRequest) { sameOrigin(req); requireAdmin(req); return this.news.startHistory(); }
+  @Get('admin/ai/history') @Header('Cache-Control', 'no-store')
+  historyStats(@Query() query: { from?: string; to?: string }, @Req() req: AdminRequest) { requireAdmin(req); return this.news.historyStats(query); }
+  @Post('admin/ai/history') history(@Body() body: unknown, @Req() req: AdminRequest) { sameOrigin(req); requireAdmin(req); return this.news.startHistory(body); }
   @Put('admin/sources') configureSource(@Body() body: unknown, @Req() req: AdminRequest) { sameOrigin(req); requireAdmin(req); return this.news.configureSource(body); }
   @Get('admin/sources/export') @Header('Cache-Control', 'no-store') exportSources(@Req() req: AdminRequest) { requireAdmin(req); return this.news.exportSources(); }
   @Post('admin/sources/import/preview') @Header('Cache-Control', 'no-store') previewSourceImport(@Body() body: unknown, @Req() req: AdminRequest) { sameOrigin(req); requireAdmin(req); return this.news.previewSourceImport(body); }

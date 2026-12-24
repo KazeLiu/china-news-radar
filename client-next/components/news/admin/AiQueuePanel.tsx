@@ -6,6 +6,11 @@ import { AiRequestDialog, aiRequestKinds, aiRequestStatuses, requestTime } from 
 import styles from './admin.module.css';
 
 interface Queue { paused: boolean; queued: number; running: number; historical: number }
+interface HistoryStats { pending: number; failed: number; queued: number; processing: number }
+
+function beijingDay(daysAgo: number) {
+  return new Date(Date.now() + 8 * 3600000 - daysAgo * 86400000).toISOString().slice(0, 10);
+}
 
 export function AiQueuePanel({ active }: { active: boolean }) {
   const [queue, setQueue] = useState<Queue | null>(null);
@@ -17,6 +22,21 @@ export function AiQueuePanel({ active }: { active: boolean }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmHistory, setConfirmHistory] = useState(false);
+  const [from, setFrom] = useState(() => beijingDay(6));
+  const [to, setTo] = useState(() => beijingDay(0));
+  const [stats, setStats] = useState<HistoryStats | null>(null);
+  const [historyError, setHistoryError] = useState('');
+  const [historyResult, setHistoryResult] = useState('');
+  const [checking, setChecking] = useState(false);
+
+  async function checkHistory() {
+    setChecking(true); setHistoryError(''); setStats(null);
+    try {
+      setStats(await adminApi<HistoryStats>(`admin/ai/history?${new URLSearchParams({ from, to })}`, ''));
+    } catch (problem) {
+      setHistoryError(problem instanceof Error ? problem.message : '历史统计读取失败');
+    } finally { setChecking(false); }
+  }
 
   useEffect(() => {
     if (!active) return;
@@ -49,8 +69,16 @@ export function AiQueuePanel({ active }: { active: boolean }) {
   function turnPage(next: number) { setLoading(true); setError(''); setPage(next); }
   async function action(path: string, body: unknown, method: string) {
     setBusy(true); setError('');
-    try { setQueue(await adminApi<Queue>(path, '', body, method)); setConfirmHistory(false); refresh(); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : '队列操作失败'); }
+    try {
+      const result = await adminApi<Queue & { prepared?: number }>(path, '', body, method);
+      setQueue(result);
+      if (result.prepared !== undefined) setHistoryResult(`${from} 至 ${to} 已准备 ${result.prepared} 条新闻，已排队和已完成的新闻不会重复提交。`);
+      setConfirmHistory(false); refresh();
+    } catch (problem) {
+      const message = problem instanceof Error ? problem.message : '队列操作失败';
+      if (path === 'admin/ai/history') { setHistoryError(message); setStats(null); }
+      else setError(message);
+    }
     finally { setBusy(false); }
   }
 
@@ -61,10 +89,25 @@ export function AiQueuePanel({ active }: { active: boolean }) {
       <p>{queue.paused ? '队列已暂停' : '队列运行中'} · 排队 {queue.queued} · 处理中 {queue.running} · 历史积压 {queue.historical}</p>
       <div className={styles.actions}>
         <button type="button" disabled={busy} onClick={() => void action('admin/ai/queue', { paused: !queue.paused }, 'PUT')}>{queue.paused ? '继续队列' : '暂停队列'}</button>
-        <button type="button" disabled={busy} onClick={() => setConfirmHistory(true)}>处理历史未完成新闻</button>
+        <button type="button" disabled={busy || confirmHistory} onClick={() => { setConfirmHistory(true); setHistoryResult(''); void checkHistory(); }}>处理历史未完成新闻</button>
       </div>
-      {confirmHistory && <div className={styles.notice}><p>历史未完成新闻将加入队列，模型请求计入每日额度。已完成结果会保留。</p>
-        <div className={styles.formActions}><button type="button" disabled={busy} onClick={() => setConfirmHistory(false)}>取消</button><button type="button" className={styles.primary} disabled={busy} onClick={() => void action('admin/ai/history', {}, 'POST')}>启动历史处理</button></div></div>}
+      {historyResult && <p role="status">{historyResult}</p>}
+      {confirmHistory && <div className={styles.notice}>
+        <p>按北京时间的发布日期筛选，包含首尾两天。无发布时间时按首次发现时间。</p>
+        <div className={styles.actions}>
+          <label>开始日期<input type="date" value={from} max={to} disabled={busy || checking} onChange={e => { setFrom(e.target.value); setStats(null); setHistoryError(''); }} /></label>
+          <label>结束日期<input type="date" value={to} min={from} disabled={busy || checking} onChange={e => { setTo(e.target.value); setStats(null); setHistoryError(''); }} /></label>
+          <button type="button" disabled={busy || checking || !from || !to || from > to} onClick={() => void checkHistory()}>{checking ? '统计中…' : '统计所选时段'}</button>
+        </div>
+        {from > to && to && <p role="alert">开始日期不能晚于结束日期</p>}
+        {stats && <p role="status">待处理 <strong>{stats.pending}</strong> 条（含失败 {stats.failed} 条） · 已排队 {stats.queued} 条 · 处理中 {stats.processing} 条</p>}
+        {historyError && <p role="alert" className={styles.error}>{historyError}</p>}
+        <p>只提交所选时段内的待处理新闻，计入每日额度。已排队任务照常执行。</p>
+        <div className={styles.formActions}>
+          <button type="button" disabled={busy || checking} onClick={() => setConfirmHistory(false)}>取消</button>
+          <button type="button" className={styles.primary} disabled={busy || checking || !stats?.pending} onClick={() => void action('admin/ai/history', { from, to }, 'POST')}>{busy ? '准备中…' : '启动历史处理'}</button>
+        </div>
+      </div>}
     </>}
     {error && <p className={styles.error} role="alert">{error}</p>}
     <div className={styles.requestList} aria-label="AI 实际请求记录" aria-busy={loading}>
