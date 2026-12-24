@@ -12,6 +12,7 @@
  * with `export const dynamic = 'force-dynamic'`.
  */
 
+import { cache } from 'react';
 import type { DigestData, Hotspot } from '../types';
 import type { ComparisonResponse } from '../types/news-comparison';
 import type { EntityPeriod, EntityTrends } from '../types/entity-trends';
@@ -93,9 +94,9 @@ export async function fetchHotspotsSSR(limit = 20): Promise<HotspotsResponse> {
  * empty-text guard in `getJson`), and callers use `null` to render the empty
  * state (or trigger `notFound()`).
  */
-export async function fetchDigestSSR(date: string): Promise<DigestRecord | null> {
+export const fetchDigestSSR = cache(async (date: string): Promise<DigestRecord | null> => {
   return getJson<DigestRecord | null>(`/api/digest/${date}`, true);
-}
+});
 
 /**
  * Fetch the list of dates that have a digest, newest first.

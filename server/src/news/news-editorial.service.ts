@@ -16,6 +16,19 @@ function names(value: unknown): string[] {
   return [...new Set(value.map(name => string(name, 120)))];
 }
 
+export interface DigestReference { newsItemId: string }
+interface StoredDigest {
+  summary: string;
+  highlights?: DigestReference[];
+  sections?: { items: DigestReference[] }[];
+}
+
+function readDigest(raw: string) {
+  const data: StoredDigest = JSON.parse(raw);
+  const ids = [...(data.highlights || []), ...(data.sections || []).flatMap(section => section.items)].map(item => item.newsItemId);
+  return { data, ids };
+}
+
 @Injectable()
 export class NewsEditorialService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService, private readonly ai: AiRuntimeService, private readonly bridge: NewsBridgeService) {}
@@ -32,19 +45,32 @@ export class NewsEditorialService implements OnModuleInit {
   }
   profile(keywordId: string) { return this.ai.enqueue('profile', { keywordId }, { activeKey: `profile:${keywordId}` }); }
 
+  private async visibleDigestIds(ids: string[]) {
+    const unique = [...new Set(ids)];
+    const allowed = new Set<string>();
+    // Keep each IN query below SQLite's parameter limit, including scope filters.
+    for (let i = 0; i < unique.length; i += 900) {
+      const items = await this.prisma.newsItem.findMany({ where: publicNewsScope({ id: { in: unique.slice(i, i + 900) } }), select: { id: true } });
+      for (const item of items) allowed.add(item.id);
+    }
+    return allowed;
+  }
   async getDigest(date: string) {
     const record = await this.prisma.newsDigest.findUnique({ where: { date } });
     if (!record) return null;
-    const data = JSON.parse(record.data);
-    const ids = [...(data.highlights || []), ...(data.sections || []).flatMap((section: any) => section.items)].map((item: any) => item.newsItemId);
-    const allowed = new Set((await this.prisma.newsItem.findMany({ where: publicNewsScope({ id: { in: ids } }), select: { id: true } })).map(item => item.id));
-    const keep = (item: any) => allowed.has(item.newsItemId);
-    return { ...record, data: { ...data, itemCount: allowed.size, summary: ids.some((id: string) => !allowed.has(id)) ? '' : data.summary,
-      highlights: (data.highlights || []).filter(keep), sections: (data.sections || []).map((section: any) => ({ ...section, items: section.items.filter(keep) })) } };
+    const { data, ids } = readDigest(record.data);
+    const allowed = await this.visibleDigestIds(ids);
+    const keep = (item: DigestReference) => allowed.has(item.newsItemId);
+    return { ...record, data: { ...data, itemCount: allowed.size, summary: ids.some(id => !allowed.has(id)) ? '' : data.summary,
+      highlights: (data.highlights || []).filter(keep), sections: (data.sections || []).map(section => ({ ...section, items: section.items.filter(keep) })) } };
   }
   async recentDigests(days = 62) {
     const records = await this.prisma.newsDigest.findMany({ orderBy: { date: 'desc' }, take: days });
-    return Promise.all(records.map(async record => ({ date: record.date, summary: (await this.getDigest(record.date))?.data.summary || '', createdAt: record.createdAt })));
+    const reports = records.map(({ date, createdAt, data }) => ({ date, createdAt, ...readDigest(data) }));
+    const allowed = await this.visibleDigestIds(reports.flatMap(report => report.ids));
+    return reports.map(({ date, createdAt, data, ids }) => ({
+      date, createdAt, summary: ids.every(id => allowed.has(id)) ? data.summary || '' : '',
+    }));
   }
 
   private async generateDigestNow(date: string, force = true) {
