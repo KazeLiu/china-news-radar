@@ -70,7 +70,7 @@ function isScore(value: unknown): value is number {
 function exactKeys(value: Record<string, unknown>, keys: string[], parent?: string) {
   const missing = keys.filter(key => !Object.hasOwn(value, key));
   if (missing.length) throw new AnalysisValidationError(`JSON 缺少字段 ${missing.map(key => parent ? `${parent}.${key}` : key).join('、')}。`);
-  if (Object.keys(value).length !== keys.length) throw new AnalysisValidationError(`${parent || '结果'}含有额外 JSON 字段。`);
+  if (Object.keys(value).length !== keys.length) throw new AnalysisValidationError(`${parent || '结果'}含有额外 JSON 字段。请对照请求明细检查，允许的字段为 ${keys.join('、')}。`);
 }
 function text(value: unknown, max: number, field: string, allowEmpty = false) {
   if (typeof value !== 'string' || value.length > max) throw new AnalysisValidationError(`${field} 必须是最多 ${max} 字符的文本。`);

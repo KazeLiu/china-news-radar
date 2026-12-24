@@ -18,9 +18,9 @@ OPENAI_MODEL=gpt-4o-mini
 AI_DAILY_LIMIT=100
 ```
 
-密钥只在自己的机器填写，不发送到聊天或提交到 Git。`OPENAI_BASE_URL` 填写可信的 Responses API 前缀，例如 `https://example.com/v1`，不要包含 `/responses`；实际模型请求统一为 `POST /responses`，不回退 Chat Completions。未指定新开关时兼容旧 `AI_TRANSLATION_ENABLED`，行为为统一分析。环境变量默认值在重启后端后生效，已保存的后台配置优先。
+密钥只在自己的机器填写，不发送到聊天或提交到 Git。`OPENAI_BASE_URL` 填写可信的 API 根地址，例如 `https://example.com/v1`。后台默认使用 Responses（`POST /responses`），可切换到 Chat Completions（`POST /chat/completions`）。程序自动追加路径，不自动切换协议。未指定新开关时兼容旧 `AI_TRANSLATION_ENABLED`，行为为统一分析。环境变量默认值在重启后端后生效，已保存的后台配置优先。
 
-请求使用 `input` 消息数组、`max_output_tokens` 与 `store=false`；结构化任务通过 `text.format={"type":"json_object"}` 要求 JSON，不额外传递旧的 `response_format`、`max_tokens` 或固定温度。输出从 Responses 的 `output` 文本项读取，只接受已完成状态；截断、拒绝和失败显示安全原因并保留收到的响应。字段与 JSON 模式依据 [OpenAI 官方文档](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses)，模型还须满足本站 JSON 契约。模型列表中存在某个 ID 不代表它一定支持这项能力。
+Responses 发送 `input`、`max_output_tokens`、`store=false`，结构化任务设置 `text.format`。Chat Completions 发送 `messages` 和 `max_tokens`，结构化任务设置 `response_format`。两者均为非流式，结构化任务要求 `json_object`。Responses 读取已完成的 `output_text`，Chat Completions 读取 `finish_reason=stop` 的首个 `message.content`。截断、拒绝和失败显示安全原因并保留收到的响应。字段与 JSON 模式依据 [OpenAI 官方文档](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses)，模型还须满足本站 JSON 契约。模型列表中存在某个 ID 不代表它一定支持这项能力。
 
 ## JSON 契约
 

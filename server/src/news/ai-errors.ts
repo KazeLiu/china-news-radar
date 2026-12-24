@@ -61,7 +61,7 @@ export function aiTestError(problem: unknown, apiKey: string, timeoutMs = AI_TIM
     const detail = status === 401 || status === 403 ? '认证或访问被拒绝，请检查 API Key 和模型权限。'
       : status === 404 ? '接口或模型不存在，请检查 Base URL（通常以 /v1 结尾）和模型名称。'
       : status === 429 ? '服务限流或账户额度不足，请检查提供商的用量与余额。'
-      : status === 400 || status === 422 ? '服务不接受当前请求，请检查模型是否支持 Responses API、输入消息和 text.format JSON 输出。'
+      : status === 400 || status === 422 ? '服务不接受当前请求，请在请求明细核对所选协议、输出预算及 JSON 格式参数是否受模型支持。'
       : status >= 500 ? '提供商服务出错，请用请求 ID 在提供商后台核对错误记录。'
       : '提供商返回非成功 HTTP 状态，请核对提供商的请求记录。';
     return { code: 'http-error', errorType: problem instanceof APIError ? problem.constructor.name : 'APIError', status,

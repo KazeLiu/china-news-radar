@@ -52,7 +52,7 @@ export function AiRequestDialog({ id, onClose }: { id: string; onClose: () => vo
         {data.error && <div className={styles.error} role="alert"><strong>{data.error.message}</strong>{data.error.detail && <p>{data.error.detail}</p>}<small>{data.error.code}{data.error.status ? ` · HTTP ${data.error.status}` : ''}</small></div>}
         <section className={styles.requestPayload}><h3>请求输入</h3>
           {data.input ? <>
-            <p>{data.input.input ? 'Responses' : '历史 Chat Completions'} · 输出上限 {data.input.max_output_tokens ?? data.input.max_tokens} tokens{data.input.temperature !== undefined ? ` · 温度 ${data.input.temperature}` : ''} · {data.input.text?.format?.type || data.input.response_format?.type || '文本输出'}</p>
+            <p>{data.input.input ? 'Responses' : 'Chat Completions'} · 输出上限 {data.input.max_output_tokens ?? data.input.max_tokens} tokens{data.input.temperature !== undefined ? ` · 温度 ${data.input.temperature}` : ''} · {data.input.text?.format?.type || data.input.response_format?.type || '文本输出'}</p>
             {(data.input.input ?? data.input.messages ?? []).map((message, index) => <div key={index}><h4>{message.role}</h4><pre tabIndex={0}>{readableContent(message.content)}</pre></div>)}
             <details><summary>完整请求 JSON</summary><pre tabIndex={0}>{JSON.stringify(data.input, null, 2)}</pre></details>
           </> : <p>这条旧记录未保存请求输入，无法补回。</p>}

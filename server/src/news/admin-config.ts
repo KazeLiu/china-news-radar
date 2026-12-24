@@ -8,7 +8,7 @@ import { SourceNetworkConfig, validateSourceNetwork, sourceNetwork } from './sou
 import { BrowserConfig, validateBrowserConfig } from './browser-config';
 
 export const ADMIN_CONFIG_KEY = 'news-admin-config-v1';
-export interface AiConfig { enabled: boolean; baseUrl: string; model: string; dailyLimit: number; apiKey: string; instructions: string; intervalMs: number; autoAnalyzeNew: boolean; newsOutputTokens: number }
+export interface AiConfig { enabled: boolean; protocol: 'responses' | 'chat-completions'; baseUrl: string; model: string; dailyLimit: number; apiKey: string; instructions: string; intervalMs: number; autoAnalyzeNew: boolean; newsOutputTokens: number }
 export interface SourceOrder { id: string; sortOrder: number; editedAt: string | null }
 export interface AdminConfig { version: 2; ai: AiConfig; sources: NewsSourceConfig[]; rules: FilterRule[]; removedSourceIds: string[]; network?: SourceNetworkConfig; browser?: BrowserConfig; sourceOrder?: SourceOrder[] }
 export function validateSourceSortOrder(value: unknown): number {
@@ -40,7 +40,7 @@ export function readAiUsage(value?: string): number {
 export function defaultConfig(): AdminConfig {
   const limit = Number(process.env.AI_DAILY_LIMIT || 100);
   return { version: 2, ai: { enabled: (process.env.AI_ANALYSIS_ENABLED ?? process.env.AI_TRANSLATION_ENABLED) === 'true',
-    baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1', model: process.env.OPENAI_MODEL || 'gpt-4o-mini', apiKey: process.env.OPENAI_API_KEY || '',
+    protocol: 'responses', baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1', model: process.env.OPENAI_MODEL || 'gpt-4o-mini', apiKey: process.env.OPENAI_API_KEY || '',
     dailyLimit: Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0, instructions: '', intervalMs: 500, autoAnalyzeNew: true, newsOutputTokens: 8192 },
     sources: NEWS_SOURCES.map(s => ({ ...s, feedUrls: [...s.feedUrls], publisherHosts: [...s.publisherHosts] })), rules: DEFAULT_EXCLUSIONS.map(r => ({ ...r })), removedSourceIds: [] };
 }
@@ -86,7 +86,9 @@ export function validateAi(value: unknown, previous: AiConfig): AiConfig {
   const newsOutputTokens = body.newsOutputTokens ?? previous.newsOutputTokens;
   if (!Number.isInteger(intervalMs) || Number(intervalMs) < 0 || Number(intervalMs) > 60000) throw new BadRequestException('请求间隔应为 0–60000 毫秒');
   if (!Number.isInteger(newsOutputTokens) || Number(newsOutputTokens) < 1024 || Number(newsOutputTokens) > 32768) throw new BadRequestException('新闻输出预算应为 1024–32768 tokens');
-  return { enabled: boolean(body.enabled), baseUrl, model: string(body.model, '模型', 200),
+  const protocol = body.protocol === undefined ? previous.protocol : body.protocol;
+  if (protocol !== 'responses' && protocol !== 'chat-completions') throw new BadRequestException('不支持的 AI 接口协议');
+  return { enabled: boolean(body.enabled), protocol, baseUrl, model: string(body.model, '模型', 200),
     dailyLimit: Number(dailyLimit), apiKey, instructions: string(body.instructions ?? '', '额外提示词', 4000, true), intervalMs: Number(intervalMs), newsOutputTokens: Number(newsOutputTokens), autoAnalyzeNew: boolean(body.autoAnalyzeNew ?? previous.autoAnalyzeNew) };
 }
 export const defaultApi = (): ApiSourceConfig => ({ method: 'GET', body: '', auth: { type: 'none', header: 'Authorization', value: '' }, mapping: { items: 'articles', title: 'title', summary: 'description', url: 'url', publishedAt: 'publishedAt', author: 'author', images: 'urlToImage', body: 'content' } });

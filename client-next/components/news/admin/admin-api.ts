@@ -1,7 +1,7 @@
 import type { Source, RssAddressStatus } from '../NewsSourceRow';
 import { requestJson } from '@/services/http';
 
-export interface AiSettings { enabled: boolean; baseUrl: string; model: string; dailyLimit: number; instructions: string; keyConfigured: boolean; protocolPrompt: string; intervalMs: number; autoAnalyzeNew: boolean; newsOutputTokens: number }
+export interface AiSettings { enabled: boolean; protocol: 'responses' | 'chat-completions'; baseUrl: string; model: string; dailyLimit: number; instructions: string; keyConfigured: boolean; protocolPrompt: string; intervalMs: number; autoAnalyzeNew: boolean; newsOutputTokens: number }
 export interface AiRequestSummary {
   id: string; taskId: string; kind: string; model: string; attempt: number; status: string;
   startedAt: string; finishedAt: string | null; elapsedMs: number | null; requestId: string | null;
