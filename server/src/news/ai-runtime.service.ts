@@ -3,7 +3,7 @@ import { AiTask, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import OpenAI, { APIConnectionError, APIError } from 'openai';
 import { PrismaService } from '../prisma/prisma.service';
-import { ADMIN_CONFIG_KEY, AiConfig, defaultConfig, publicUrl, readAiUsage, restoreConfig } from './admin-config';
+import { ADMIN_CONFIG_KEY, AiConfig, defaultConfig, publicUrl, readAiUsage, restoreConfig, selectedProvider } from './admin-config';
 import { AI_TIMEOUT_MS, InvalidAnalysisResponse, ResponsesFailure, aiTestError } from './ai-errors';
 import { SourceFetchError } from './public-network';
 import { NewsLogsService } from './news-logs.service';
@@ -77,21 +77,23 @@ export class AiRuntimeService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() { this.stopped = true; if (this.timer) clearInterval(this.timer); }
   assertIdleForMigration() { if (this.busy) throw new ConflictException('AI 调度正在处理任务，请稍后重试配置迁移'); }
   register(kind: string, handler: Handler, onFailed?: FailureHandler) { this.handlers.set(kind, handler); if (onFailed) this.failureHandlers.set(kind, onFailed); }
-  async config() {
+  private async settings() {
     const saved = await this.prisma.setting.findUnique({ where: { key: ADMIN_CONFIG_KEY } });
-    return saved ? restoreConfig(saved.value).ai : defaultConfig().ai;
+    return saved ? restoreConfig(saved.value) : defaultConfig();
   }
+  async config() { return (await this.settings()).ai; }
   async isEnabled() { const config = await this.config(); return config.enabled && !!config.apiKey; }
-  async models(body: { baseUrl?: unknown; apiKey?: unknown }) {
-    const saved = await this.config();
+  async models(body: { baseUrl?: unknown; apiKey?: unknown; providerId?: unknown }) {
+    const config = await this.settings();
     const baseUrl = publicUrl(body?.baseUrl, 'AI 接口地址');
+    const saved = body.providerId === '' ? { baseUrl, apiKey: '' } : selectedProvider(config, body.providerId);
     if (body.apiKey !== undefined && (typeof body.apiKey !== 'string' || body.apiKey.length > 1000)) throw new BadRequestException('API Key 格式无效');
     const suppliedKey = (body.apiKey as string | undefined)?.trim();
     if (!suppliedKey && new URL(baseUrl).origin !== new URL(saved.baseUrl).origin) throw new BadRequestException('接口域名已改变，请填写该服务的 API Key 后刷新模型列表；不会将已保存密钥发送给新域名。');
     const apiKey = suppliedKey || saved.apiKey;
     if (!apiKey) throw new BadRequestException('请先填写 API Key，或保存密钥后再刷新模型列表');
     let response: Awaited<ReturnType<OpenAI['models']['list']>>;
-    try { response = await createAiClient({ ...saved, baseUrl, apiKey }).models.list({ timeout: 15_000 }); }
+    try { response = await createAiClient({ ...config.ai, baseUrl, apiKey }).models.list({ timeout: 15_000 }); }
     catch (problem) {
       const error = aiTestError(problem, apiKey, 15_000);
       if ('status' in error && error.status === 404) error.detail = '提供商未开放 GET /models，或 Base URL 前缀不正确。请核对地址，也可手动填写模型 ID。';

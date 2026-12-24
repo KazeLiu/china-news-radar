@@ -8,7 +8,7 @@ import { InvalidTelegramMessage, telegramItem } from './telegram';
 import { analysisKey, analysisInput, readAnalysisInput, parseAnalysis, parseModelAnalysis, analysisDecision, analysisVisibility, fallbackDecision, ANALYSIS_PROMPT, BATCH_ANALYSIS_PROMPT, AnalysisResult } from './analysis';
 import { feedUrlsFor, distributionFor } from './transports';
 import { fetchSourceFeed, FeedFetchError, restoreFailures, restoreValidators, mergeFeeds } from './feed-fetch';
-import { ADMIN_CONFIG_KEY, AdminConfig, defaultConfig, defaultWeb, restoreConfig, validateAi, validateRules, validateSource, readAiUsage, sourceOrdering, validateSourceSortOrder } from './admin-config';
+import { ADMIN_CONFIG_KEY, AdminConfig, defaultConfig, defaultWeb, restoreConfig, aiProviders, saveAiProvider, validateRules, validateSource, readAiUsage, sourceOrdering, validateSourceSortOrder } from './admin-config';
 import { matchingExclusions } from './content-filter';
 import { InvalidAnalysisResponse, aiTestError, analysisErrorDetail } from './ai-errors';
 import { AiRuntimeService } from './ai-runtime.service';
@@ -843,7 +843,8 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     const { apiKey, ...ai } = this.config.ai;
     const states = await this.sources(true);
     const { proxyUrl, ...network } = sourceNetwork();
-    return { ai: { ...ai, keyConfigured: !!apiKey, protocolPrompt: ANALYSIS_PROMPT }, network: { ...network, telegramUseProxy: !!network.telegramUseProxy, proxyConfigured: !!proxyUrl }, browser: this.crawler.browserConfiguration(),
+    const providers = aiProviders(this.config).map(({ apiKey: key, ...provider }) => ({ ...provider, keyConfigured: !!key }));
+    return { ai: { ...ai, providers, providerId: providers[0].id, providerName: providers[0].name, keyConfigured: !!apiKey, protocolPrompt: ANALYSIS_PROMPT }, network: { ...network, telegramUseProxy: !!network.telegramUseProxy, proxyConfigured: !!proxyUrl }, browser: this.crawler.browserConfiguration(),
       sources: this.orderedSources().map(({ source: { notes, api, ...s }, order }) => ({ ...s, ...order, useProxy: s.kind === 'telegram' ? !!network.telegramUseProxy : s.useProxy ?? network.mode === 'proxy', ...(api ? { api: { ...api, body: '', auth: { ...api.auth, value: '', keyConfigured: !!api.auth.value } } } : {}), state: states.find(state => state.id === s.id) })), rules: this.config.rules,
       status: await this.status(), localOnly: false };
   }
@@ -915,8 +916,8 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     } finally { this.configBusy = false; }
   }
   async configureAi(body: unknown) {
-    const ai = validateAi(body, this.config.ai);
-    await this.updateConfig({ ...this.config, ai }, undefined, async () => { if (!this.aiEnabled) {
+    const next = saveAiProvider(this.config, body);
+    await this.updateConfig(next, undefined, async () => { if (!this.aiEnabled) {
       let cursor: string | undefined;
       while (true) {
         const pending = await this.prisma.newsItem.findMany({ where: { aiStatus: 'pending', ...(cursor ? { id: { gt: cursor } } : {}) }, orderBy: { id: 'asc' }, take: 100 });

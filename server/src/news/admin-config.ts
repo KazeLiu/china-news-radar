@@ -10,7 +10,8 @@ import { BrowserConfig, validateBrowserConfig } from './browser-config';
 export const ADMIN_CONFIG_KEY = 'news-admin-config-v1';
 export interface AiConfig { enabled: boolean; protocol: 'responses' | 'chat-completions'; baseUrl: string; model: string; dailyLimit: number; apiKey: string; instructions: string; intervalMs: number; autoAnalyzeNew: boolean; newsOutputTokens: number }
 export interface SourceOrder { id: string; sortOrder: number; editedAt: string | null }
-export interface AdminConfig { version: 2; ai: AiConfig; sources: NewsSourceConfig[]; rules: FilterRule[]; removedSourceIds: string[]; network?: SourceNetworkConfig; browser?: BrowserConfig; sourceOrder?: SourceOrder[] }
+export type AiProvider = Pick<AiConfig, 'baseUrl' | 'model' | 'apiKey' | 'protocol'> & { id: string; name: string };
+export interface AdminConfig { version: 2; ai: AiConfig; providerId?: string; providerName?: string; otherProviders?: AiProvider[]; sources: NewsSourceConfig[]; rules: FilterRule[]; removedSourceIds: string[]; network?: SourceNetworkConfig; browser?: BrowserConfig; sourceOrder?: SourceOrder[] }
 export function validateSourceSortOrder(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new BadRequestException('排序必须是安全范围内的整数');
   return value;
@@ -71,6 +72,31 @@ export function publicUrl(value: unknown, name: string): string {
       || /^(localhost|127\.|0\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[)/i.test(url.hostname) || !url.hostname.includes('.') || url.hostname.endsWith('.local')) throw new Error();
     return url.href;
   } catch { throw new BadRequestException(`${name}必须是公开的 HTTP(S) 地址，不能包含账号密码`); }
+}
+function providerFields({ baseUrl, model, apiKey, protocol }: AiConfig) {
+  return { baseUrl, model, apiKey, protocol };
+}
+export function aiProviders(config: AdminConfig): AiProvider[] {
+  const current = { id: config.providerId ?? 'default', name: config.providerName ?? new URL(config.ai.baseUrl).hostname, ...providerFields(config.ai) };
+  return [current, ...(config.otherProviders ?? [])];
+}
+export function selectedProvider(config: AdminConfig, id: unknown) {
+  const providers = aiProviders(config);
+  if (id === undefined) return providers[0];
+  const provider = providers.find(item => item.id === id);
+  if (!provider) throw new BadRequestException('模型商不存在，请刷新设置');
+  return provider;
+}
+export function saveAiProvider(config: AdminConfig, value: unknown): AdminConfig {
+  const body = object(value);
+  const previous = body.providerId === '' ? null : selectedProvider(config, body.providerId);
+  const providerId = previous?.id ?? randomUUID();
+  const providerName = string(body.providerName ?? previous?.name, '模型商名称', 200);
+  const otherProviders = aiProviders(config).filter(item => item.id !== providerId);
+  if (otherProviders.some(item => item.name === providerName)) throw new BadRequestException('模型商名称已存在');
+  const ai = validateAi(body, { ...config.ai, ...(previous ?? { apiKey: '' }) });
+  if (!previous && !ai.apiKey) throw new BadRequestException('新增模型商请填写 API Key');
+  return { ...config, ai, providerId, providerName, otherProviders };
 }
 export function validateAi(value: unknown, previous: AiConfig): AiConfig {
   const body = object(value);
@@ -214,7 +240,18 @@ export function restoreConfig(raw: string): AdminConfig {
   if (new Set(sources.map(s => s.id)).size !== sources.length) throw new BadRequestException('来源 ID 不能重复');
   const removedSourceIds = value.removedSourceIds ?? [];
   if (!Array.isArray(removedSourceIds) || removedSourceIds.length > 1000 || removedSourceIds.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(id))) throw new BadRequestException('已删除来源记录无效');
-  return { version: 2, ai: validateAi(value.ai, { ...defaults.ai, apiKey: '' }), sources, removedSourceIds,
+  const ai = validateAi(value.ai, { ...defaults.ai, apiKey: '' });
+  const providerId = string(value.providerId ?? 'default', '模型商 ID', 64);
+  const providerName = string(value.providerName ?? new URL(ai.baseUrl).hostname, '模型商名称', 200);
+  const others = value.otherProviders ?? [];
+  if (!Array.isArray(others)) throw new BadRequestException('模型商列表无效');
+  const otherProviders = others.map(input => {
+    const row = object(input);
+    const saved = validateAi({ ...ai, apiKey: '', ...row }, { ...ai, apiKey: '' });
+    return { id: string(row.id, '模型商 ID', 64), name: string(row.name, '模型商名称', 200), ...providerFields(saved) };
+  });
+  if (new Set([providerId, ...otherProviders.map(p => p.id)]).size !== otherProviders.length + 1) throw new BadRequestException('模型商 ID 重复');
+  return { version: 2, ai, providerId, providerName, otherProviders, sources, removedSourceIds,
     ...(value.network === undefined ? {} : { network: validateSourceNetwork(value.network, { ...sourceNetwork(), proxyUrl: '' }) }),
     ...(value.browser === undefined ? {} : { browser: validateBrowserConfig(value.browser) }),
     ...(value.sourceOrder === undefined ? {} : { sourceOrder: restoreSourceOrdering(value.sourceOrder, sources) }),
