@@ -48,6 +48,10 @@ async function main() {
   if (result.status === 0) {
     const updated = new PrismaClient();
     try {
+      // The collector, queue and admin requests share one local SQLite file.
+      // Readers must not block a writer's commit and stall subsequent logins.
+      const [mode] = await updated.$queryRawUnsafe('PRAGMA journal_mode=WAL');
+      if (mode.journal_mode !== 'wal') throw new Error('SQLite WAL unavailable');
       if (migrateTelegramTitles) await updated.$executeRawUnsafe('UPDATE "NewsItem" SET "sourceTitlePresent" = false WHERE "acquisitionKind" = \'telegram\'');
       await updated.setting.upsert({ where: { key: 'schema-fingerprint' }, create: { key: 'schema-fingerprint', value: fingerprint }, update: { value: fingerprint } });
     }

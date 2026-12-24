@@ -77,6 +77,8 @@ SQLite 放在 `radar_data` 卷中；证书在 `caddy_data`，Telegram session �
 
 数据库初始化使用非破坏性 `prisma db push --skip-generate`，没有 `--accept-data-loss`。升级可能要求 schema 迁移时应先备份和审核；不要添加自动接受丢失数据的参数。新闻目前不自动删除，后续可以按实际规模增加保留期限；初筛为最近 7 天，已经入库的新闻保留供回查。
 
+后端启动时为本地 SQLite 启用 WAL，避免采集和队列写入阻塞后台读取。在线备份使用 SQLite Backup API 或 `VACUUM INTO`。不要直接复制运行中的主库文件或删除 `-wal`、`-shm`。停机备份前确认所有连接都已关闭且没有未合并的 WAL，若仍有 WAL 则使用 SQLite Backup API。
+
 安全的单文件备份（短暂停止后端和 worker）：
 
 ```bash
