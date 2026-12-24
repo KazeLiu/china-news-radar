@@ -32,6 +32,8 @@ const webHash = (source: NewsSourceConfig) => createHash('sha256').update(JSON.s
 const HEX_ESCAPE_ERROR = /unexpected end of hex escape at line \d+ column \d+\s*$/im;
 const COLLECTION_RETRY_MS = 300_000;
 const MAX_STRUCTURE_RETRY_MS = 6 * 60 * 60 * 1_000;
+const HISTORY_BATCH_SIZE = 10;
+const NEW_BATCH_SIZE = 20;
 
 function historyScope(range: unknown): Prisma.NewsItemWhereInput {
   function midnight(value: unknown) {
@@ -603,10 +605,10 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
     }
     return this.fallbackDecision(item, status, this.config.rules, sourceId);
   }
-  private async queueBatch(keys: string[], chunkSize = 20, previousTaskId?: string) {
+  private async queueBatch(keys: string[], chunkSize = HISTORY_BATCH_SIZE, previousTaskId?: string, automatic = false) {
     const activeKey = `news:${createHash('sha256').update([...keys].sort().join(',')).digest('hex')}`;
-    const ticket = await this.runtime.enqueue('news', { keys, chunkSize }, { activeKey }, (tx, taskId) =>
-      tx.newsAnalysis.updateMany({ where: { key: { in: keys }, status: { not: 'done' }, OR: [{ queuedTaskId: null }, ...(previousTaskId ? [{ queuedTaskId: previousTaskId }] : [])] }, data: { queuedTaskId: taskId } }));
+    const ticket = await this.runtime.enqueue('news', { keys, chunkSize, automatic }, { activeKey }, (tx, taskId) =>
+      tx.newsAnalysis.updateMany({ where: { key: { in: keys }, status: { not: 'done' }, ...(automatic ? { historical: false } : {}), OR: [{ queuedTaskId: null }, ...(previousTaskId ? [{ queuedTaskId: previousTaskId }] : [])] }, data: { queuedTaskId: taskId, historical: false } }));
     return ticket;
   }
   private enqueueAnalysis(): Promise<void> {
@@ -615,10 +617,11 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
   }
   private async enqueuePendingAnalysis(scope?: string[]) {
     if (!this.aiEnabled || this.configBusy) return;
+    const size = scope ? HISTORY_BATCH_SIZE : NEW_BATCH_SIZE;
     let cursor: { key: string; createdAt: Date } | undefined;
     let keys: string[] = []; let inputs: unknown[] = [];
     while (!this.stopped && !this.configBusy && this.aiEnabled) {
-      const caches = await this.prisma.newsAnalysis.findMany({ where: { historical: false, queuedTaskId: null, status: 'pending', attempts: { lt: 3 },
+      const caches = await this.prisma.newsAnalysis.findMany({ where: { historical: !!scope, queuedTaskId: null, status: 'pending', attempts: { lt: 3 },
         ...(scope ? { key: { in: scope } } : {}),
         ...(cursor ? { OR: [{ createdAt: { gt: cursor.createdAt } }, { createdAt: cursor.createdAt, key: { gt: cursor.key } }] } : {}) }, orderBy: [{ createdAt: 'asc' }, { key: 'asc' }], take: 100 });
       if (!caches.length) break;
@@ -626,13 +629,13 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
       for (const cache of caches) {
         if (!eligibleKeys.has(cache.key)) continue;
         const input = { id: cache.key, ...readAnalysisInput(cache.inputJson) };
-        if (keys.length && (keys.length >= 20 || JSON.stringify({ items: [...inputs, input] }).length > 6000)) { await this.queueBatch(keys); keys = []; inputs = []; }
+        if (keys.length && (keys.length >= size || JSON.stringify({ items: [...inputs, input] }).length > 6000)) { await this.queueBatch(keys, size, undefined, !scope); keys = []; inputs = []; }
         keys.push(cache.key); inputs.push(input);
       }
       cursor = caches[caches.length - 1];
       if (caches.length < 100) break;
     }
-    if (keys.length) await this.queueBatch(keys);
+    if (keys.length) await this.queueBatch(keys, size, undefined, !scope);
   }
   private analysisEligible(item: Pick<NewsItem, 'title' | 'summary' | 'url' | 'originalUrl' | 'sourceId' | 'deletedAt' | 'hiddenArticle'>) {
     return !item.deletedAt && !item.hiddenArticle && !matchingExclusions(item, this.config.rules, item.sourceId).length;
@@ -708,8 +711,9 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
             if (this.stopped || this.configBusy || revision !== this.configRevision) throw new ConflictException('服务或配置已变化，已停止准备新的历史分析；已入队任务保留');
             const changed = await tx.newsItem.updateMany({ where: { ...where, id: item.id, contentHash: item.contentHash, analysisKey: item.analysisKey, aiStatus: item.aiStatus, updatedAt: item.updatedAt }, data: { analysisKey: key, aiStatus: 'pending', updatedAt: item.updatedAt } });
             if (!changed.count) return false;
-            await tx.newsAnalysis.upsert({ where: { key }, create: { key, inputJson: JSON.stringify(analysisInput(item)), historical: false }, update: { historical: false, status: 'pending', attempts: 0, error: null, retryAt: null, leaseUntil: null } });
-            await this.bridge?.sync(tx, item.id);
+            // Keep this out of the automatic worker until its history batch is attached.
+            await tx.newsAnalysis.upsert({ where: { key }, create: { key, inputJson: JSON.stringify(analysisInput(item)), historical: true }, update: { historical: true, status: 'pending', attempts: 0, error: null, retryAt: null, leaseUntil: null } });
+            if (item.analysisKey !== key) await this.bridge?.sync(tx, item.id);
             return true;
           });
           if (changed) { prepared++; preparedKeys.add(key); }
@@ -719,7 +723,7 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
       return { prepared, ...await this.runtime.queueStatus() };
     } finally { this.startingHistory = false; }
   }
-  private async analyzeBatch(payload: { keys: string[]; chunkSize: number }, task: AiTask) {
+  private async analyzeBatch(payload: { keys: string[]; chunkSize: number; automatic?: boolean }, task: AiTask) {
     const caches = await this.prisma.newsAnalysis.findMany({ where: { key: { in: payload.keys }, queuedTaskId: task.id, status: { not: 'done' }, attempts: { lt: 3 } } });
     const eligible: NewsAnalysis[] = [];
     const eligibleKeys = await this.eligibleAnalysisKeys(caches.map(cache => cache.key));
@@ -727,15 +731,22 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
       if (eligibleKeys.has(cache.key)) eligible.push(cache);
       else await this.prisma.newsAnalysis.update({ where: { key: cache.key }, data: { status: 'obsolete', queuedTaskId: null } });
     }
-    const selected = eligible.slice(0, payload.chunkSize);
+    // Older queue entries do not distinguish history from automatic work.
+    const limit = Math.min(payload.chunkSize, payload.automatic ? NEW_BATCH_SIZE : HISTORY_BATCH_SIZE);
+    const selected = eligible.slice(0, limit);
     if (!selected.length) return { analyzed: 0 };
+    // Move unsent items before dispatch so they do not spend the current task's retries.
+    if (eligible.length > selected.length) {
+      await this.queueBatch(eligible.slice(limit).map(cache => cache.key), limit, task.id, payload.automatic);
+    }
     const items = selected.map(cache => ({ id: cache.key, ...readAnalysisInput(cache.inputJson) }));
     const success = new Set<string>();
     let translated = 0;
     const sourceIds = [...new Set((await this.prisma.newsItem.findMany({ where: { analysisKey: { in: selected.map(cache => cache.key) } }, select: { sourceId: true } })).map(item => item.sourceId))];
     try {
       const response = await this.runtime.performJson(BATCH_ANALYSIS_PROMPT, { items }, this.config.ai.newsOutputTokens, async tx => {
-        for (const cache of selected) await tx.newsAnalysis.update({ where: { key: cache.key }, data: { attempts: { increment: 1 }, status: 'processing' } });
+        const claimed = await tx.newsAnalysis.updateMany({ where: { key: { in: selected.map(cache => cache.key) }, queuedTaskId: task.id, status: { not: 'done' } }, data: { attempts: { increment: 1 }, status: 'processing' } });
+        if (claimed.count !== selected.length) throw new ConflictException('批次已变更，未发送请求');
       }, sourceIds);
       const requestId = this.runtime.requestInfo()?.requestId;
       if (!Array.isArray(response.results)) throw new InvalidAnalysisResponse('批次缺少 results 数组。', requestId);
@@ -781,14 +792,12 @@ export class NewsService implements OnModuleInit, OnModuleDestroy {
         if (missingIds || duplicateIds || fieldErrors.size) throw new InvalidAnalysisResponse(detail, requestId);
         await this.runtime.noteProtocolError(detail);
       }
-      const remaining = eligible.filter(cache => !success.has(cache.key)).map(cache => cache.key);
-      if (remaining.length) await this.queueBatch(remaining, payload.chunkSize, task.id);
       return { analyzed: success.size };
     } catch (problem) {
       if (problem instanceof InvalidAnalysisResponse) await this.runtime.noteProtocolError(problem.detail);
-      const remaining = eligible.filter(cache => !success.has(cache.key)).map(cache => cache.key);
-      const chunkSize = problem instanceof InvalidAnalysisResponse && problem.detail.includes('截断') ? Math.max(1, Math.floor(selected.length / 2)) : payload.chunkSize;
-      await this.runtime.replacePayload(task.id, { keys: remaining, chunkSize });
+      const remaining = selected.filter(cache => !success.has(cache.key)).map(cache => cache.key);
+      const chunkSize = problem instanceof InvalidAnalysisResponse && problem.detail.includes('截断') ? Math.max(1, Math.floor(selected.length / 2)) : limit;
+      await this.runtime.replacePayload(task.id, { keys: remaining, chunkSize, automatic: payload.automatic });
       for (const cache of selected.filter(cache => !success.has(cache.key))) {
         await this.prisma.$transaction(async tx => {
           const changed = await tx.newsAnalysis.updateMany({ where: { key: cache.key, queuedTaskId: task.id, status: 'processing' }, data: { status: 'pending' } });
