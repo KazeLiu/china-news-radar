@@ -1,15 +1,27 @@
 import 'reflect-metadata';
-import { NestFactory } from '@nestjs/core';
+import { BaseExceptionFilter, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { ValidationPipe } from '@nestjs/common';
+import { ArgumentsHost, Catch, ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import dotenv from 'dotenv';
 
 dotenv.config();
+
+@Catch(Prisma.PrismaClientKnownRequestError)
+class DatabaseTimeoutFilter extends BaseExceptionFilter {
+  catch(error: Prisma.PrismaClientKnownRequestError, host: ArgumentsHost) {
+    if (error.code !== 'P1008' && error.code !== 'P2024') return super.catch(error, host);
+    const req = host.switchToHttp().getRequest();
+    console.warn('数据库等待超时', error.code, req.method, req.route?.path, error.meta?.modelName);
+    super.catch(new ServiceUnavailableException('数据库繁忙，操作超时。请稍后刷新并核对操作结果。'), host);
+  }
+}
 
 async function bootstrap() {
   const rootModule = (await import('./app.module')).AppModule;
   const app = await NestFactory.create<NestExpressApplication>(rootModule);
   app.enableShutdownHooks();
+  app.useGlobalFilters(new DatabaseTimeoutFilter(app.getHttpAdapter()));
   app.useBodyParser('json', { limit: '2mb' });
 
   app.enableCors({

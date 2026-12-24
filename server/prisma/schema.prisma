@@ -204,6 +204,10 @@ model NewsItem {
   comparisons        NewsComparison[]
 
   @@unique([sourceId, url])
+  @@index([url])
+  @@index([originalUrl])
+  @@index([contentHash])
+  @@index([title])
   @@index([publishedAt, firstSeenAt])
   @@index([eventKey])
   @@index([topic, sourceId])

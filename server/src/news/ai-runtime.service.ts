@@ -66,7 +66,10 @@ export class AiRuntimeService implements OnModuleInit, OnModuleDestroy {
   private current?: AiTask;
   private lastRequest?: { id: string; requestId?: string; model: string; usage: { used: number; limit: number }; elapsedMs: number; checkedAt: Date };
   constructor(private readonly prisma: PrismaService, private readonly logs: NewsLogsService) {}
-  onModuleInit() {
+  async onModuleInit() {
+    // A database timeout can leave a request open even after its task failed.
+    await this.prisma.aiRequest.updateMany({ where: { status: 'running', task: { status: 'failed' } },
+      data: { status: 'failed', finishedAt: new Date(), errorJson: JSON.stringify({ code: 'interrupted', message: '任务已失败，提供商处理结果未知，未自动重放' }) } });
     this.register('json', payload => this.performJson(payload.prompt, payload.input, payload.maxTokens));
     this.register('raw', payload => this.performRaw(payload.messages, payload.maxTokens));
     this.timer = setInterval(() => { void this.tick().catch(() => console.warn('AI 调度暂不可用，任务与原文保留')); }, 1000);
@@ -271,14 +274,18 @@ export class AiRuntimeService implements OnModuleInit, OnModuleDestroy {
       const finished = Number((await this.prisma.setting.findUnique({ where: { key: 'ai-last-finished-at' } }))?.value || 0);
       if (Date.now() - finished < config.intervalMs) return;
       const now = new Date();
+      const ready = { status: 'queued', availableAt: { lte: now }, kind: { in: [...this.handlers.keys()].filter(kind => config.enabled || kind !== 'news') } };
+      const expired = { status: 'running', leaseUntil: { lte: now } };
+      // SQLite starts a write transaction even for an empty interactive claim.
+      if (!await this.prisma.aiTask.findFirst({ where: { OR: [ready, expired] }, select: { id: true } })) return;
       const interrupted: AiTask[] = [];
       const job = await this.prisma.$transaction(async tx => {
         // An interrupted paid request has an unknown outcome. Never replay it after restart.
-        interrupted.push(...await tx.aiTask.findMany({ where: { status: 'running', leaseUntil: { lte: now } } }));
+        interrupted.push(...await tx.aiTask.findMany({ where: expired }));
         if (interrupted.length) await tx.aiRequest.updateMany({ where: { taskId: { in: interrupted.map(task => task.id) }, status: 'running' }, data: { status: 'failed', finishedAt: now,
           errorJson: JSON.stringify({ code: 'interrupted', message: '请求被中断，提供商处理结果未知，未自动重放' }) } });
-        await tx.aiTask.updateMany({ where: { status: 'running', leaseUntil: { lte: now } }, data: { status: 'failed', activeKey: null, owner: null, leaseUntil: null, finishedAt: now, errorJson: JSON.stringify({ code: 'interrupted', message: '任务被中断，提供商处理结果未知，请人工查看后重新触发' }) } });
-        const task = await tx.aiTask.findFirst({ where: { status: 'queued', availableAt: { lte: now }, kind: { in: [...this.handlers.keys()].filter(kind => config.enabled || kind !== 'news') } }, orderBy: { createdAt: 'asc' } });
+        if (interrupted.length) await tx.aiTask.updateMany({ where: expired, data: { status: 'failed', activeKey: null, owner: null, leaseUntil: null, finishedAt: now, errorJson: JSON.stringify({ code: 'interrupted', message: '任务被中断，提供商处理结果未知，请人工查看后重新触发' }) } });
+        const task = await tx.aiTask.findFirst({ where: ready, orderBy: { createdAt: 'asc' } });
         if (!task) return null;
         const lease = await tx.newsGenerationLease.findUnique({ where: { key: 'ai-runtime' } });
         if (lease && lease.leaseUntil > now) return null;
