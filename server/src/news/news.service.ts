@@ -32,7 +32,7 @@ const webHash = (source: NewsSourceConfig) => createHash('sha256').update(JSON.s
 const HEX_ESCAPE_ERROR = /unexpected end of hex escape at line \d+ column \d+\s*$/im;
 const COLLECTION_RETRY_MS = 300_000;
 const MAX_STRUCTURE_RETRY_MS = 6 * 60 * 60 * 1_000;
-const HISTORY_BATCH_SIZE = 10;
+const HISTORY_BATCH_SIZE = 3;
 const NEW_BATCH_SIZE = 20;
 
 function historyScope(range: unknown): Prisma.NewsItemWhereInput {

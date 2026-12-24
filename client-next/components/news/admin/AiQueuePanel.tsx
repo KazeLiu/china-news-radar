@@ -102,7 +102,7 @@ export function AiQueuePanel({ active }: { active: boolean }) {
         {from > to && to && <p role="alert">开始日期不能晚于结束日期</p>}
         {stats && <p role="status">待处理 <strong>{stats.pending}</strong> 条（含失败 {stats.failed} 条） · 已排队 {stats.queued} 条 · 处理中 {stats.processing} 条</p>}
         {historyError && <p role="alert" className={styles.error}>{historyError}</p>}
-        <p>只提交所选时段内的待处理新闻，计入每日额度。已排队任务照常执行。</p>
+        <p>只提交所选时段内的待处理新闻，每批最多 3 条，按请求次数计入每日额度。已排队任务照常执行。</p>
         <div className={styles.formActions}>
           <button type="button" disabled={busy || checking} onClick={() => setConfirmHistory(false)}>取消</button>
           <button type="button" className={styles.primary} disabled={busy || checking || !stats?.pending} onClick={() => void action('admin/ai/history', { from, to }, 'POST')}>{busy ? '准备中…' : '启动历史处理'}</button>
